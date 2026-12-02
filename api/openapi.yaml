@@ -1,11 +1,18 @@
 openapi: 3.1.0
 info:
-  title: BaseLayer API
+  title: BaseLayer Go API
   version: 0.1.0
-  description: OpenAPI definition for the Deno HTTP API, with Go-only movie and book endpoints noted separately.
+  description: >-
+    Documents implementations/go, not the Deno implementation. Most resource
+    handlers return HTTP 500 with a JSON message for decoding, invalid ID,
+    permission, missing resource, and database errors. Auth handlers instead
+    return plain-text errors. Request fields generally receive Go zero values
+    when omitted; nil slices and maps are serialized as null. Schemas describe
+    normal responses; the project-list and AI-chat handlers currently fail to
+    return after some errors and may append another JSON value to an error body.
 servers:
   - url: http://localhost:8000
-    description: Local development server
+    description: Go development server (default PORT)
 tags:
   - name: Health
   - name: Auth
@@ -14,14 +21,11 @@ tags:
   - name: Groups
   - name: AI
   - name: Movies
-    description: Movie endpoints available in the Go implementation only.
   - name: Books
-    description: Book endpoints available in the Go implementation only.
 paths:
   /:
     get:
-      tags:
-        - Health
+      tags: [Health]
       summary: Root service status
       operationId: getRoot
       responses:
@@ -33,8 +37,7 @@ paths:
                 $ref: "#/components/schemas/RootStatus"
   /health:
     get:
-      tags:
-        - Health
+      tags: [Health]
       summary: Health check
       operationId: getHealth
       responses:
@@ -46,9 +49,9 @@ paths:
                 $ref: "#/components/schemas/HealthStatus"
   /auth/register:
     post:
-      tags:
-        - Auth
+      tags: [Auth]
       summary: Register a user
+      description: Normalizes the username to lowercase and trims whitespace. Validation failures and duplicate usernames currently return 500, not 400 or 409.
       operationId: registerUser
       requestBody:
         required: true
@@ -57,19 +60,24 @@ paths:
             schema:
               $ref: "#/components/schemas/AuthCredentials"
       responses:
-        "200":
-          $ref: "#/components/responses/AuthSuccess"
+        "201":
+          description: Registered user; sets access_token and refresh_token cookies.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/AuthCookies"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthUser"
         "400":
-          $ref: "#/components/responses/BadRequest"
-        "409":
-          $ref: "#/components/responses/Conflict"
+          $ref: "#/components/responses/AuthBadRequest"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/AuthError"
   /auth/login:
     post:
-      tags:
-        - Auth
+      tags: [Auth]
       summary: Log in a user
+      description: Invalid credentials and validation failures currently return 500, not 401.
       operationId: loginUser
       requestBody:
         required: true
@@ -81,96 +89,84 @@ paths:
         "200":
           $ref: "#/components/responses/AuthSuccess"
         "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
+          $ref: "#/components/responses/AuthBadRequest"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/AuthError"
   /auth/refresh:
     post:
-      tags:
-        - Auth
-      summary: Refresh auth cookies
+      tags: [Auth]
+      summary: Rotate refresh token and refresh auth cookies
+      description: Missing, invalid, revoked, or expired refresh tokens currently return 500.
       operationId: refreshAuth
       security:
         - refreshCookie: []
       responses:
         "200":
           $ref: "#/components/responses/AuthSuccess"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/AuthError"
   /auth/logout:
     post:
-      tags:
-        - Auth
+      tags: [Auth]
       summary: Log out and clear auth cookies
+      description: Succeeds without a refresh cookie. Revokes a refresh token when present.
       operationId: logoutUser
       responses:
         "200":
-          description: Refresh token revoked when present and auth cookies cleared.
+          description: Logged out; clears access_token and refresh_token cookies.
           headers:
             Set-Cookie:
-              description: Clears access_token and refresh_token cookies.
-              schema:
-                type: string
+              $ref: "#/components/headers/AuthCookies"
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OkResponse"
+                $ref: "#/components/schemas/SuccessResponse"
         "500":
-          $ref: "#/components/responses/InternalServerError"
-  /me:
+          $ref: "#/components/responses/AuthError"
+  /auth/me:
     get:
-      tags:
-        - Auth
-      summary: Get the authenticated token user
+      tags: [Auth]
+      summary: Get the authenticated user from the database
       operationId: getMe
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Authenticated token payload.
+          description: Current user, not a wrapper or token payload.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MeResponse"
+                $ref: "#/components/schemas/AuthUser"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/AuthError"
   /projects:
     get:
-      tags:
-        - Projects
-      summary: List projects
+      tags: [Projects]
+      summary: List all projects
+      description: All authenticated users see all projects, sorted by createdAt descending. Returns null when empty.
       operationId: listProjects
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Project list.
+          description: Project array, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - projects
-                properties:
-                  projects:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/Project"
+                type: [array, "null"]
+                items:
+                  $ref: "#/components/schemas/Project"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /projects/create:
     post:
-      tags:
-        - Projects
+      tags: [Projects]
       summary: Create a project
+      description: Generates the ID and timestamps; ignores their supplied values after decoding. Does not validate required curriculum fields.
       operationId: createProject
       security:
         - cookieAuth: []
@@ -182,51 +178,41 @@ paths:
               $ref: "#/components/schemas/ProjectInput"
       responses:
         "201":
-          description: MongoDB insert result for the created project.
+          description: Project created; no ID is returned.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ProjectInsertResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/MessageResponse"
+              example:
+                message: project created
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /projects/{id}:
     parameters:
       - $ref: "#/components/parameters/IdPathParam"
     get:
-      tags:
-        - Projects
+      tags: [Projects]
       summary: Get a project
       operationId: getProject
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Project found.
+          description: Project, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - project
-                properties:
-                  project:
-                    $ref: "#/components/schemas/Project"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/Project"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
     patch:
-      tags:
-        - Projects
+      tags: [Projects]
       summary: Update a project
+      description: Omitted or null fields are unchanged. Supplied nested objects and arrays replace their entire fields. Refreshes updatedAt.
       operationId: updateProject
       security:
         - cookieAuth: []
@@ -238,136 +224,84 @@ paths:
               $ref: "#/components/schemas/ProjectUpdate"
       responses:
         "200":
-          description: Updated project.
+          description: Updated project, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - project
-                properties:
-                  project:
-                    $ref: "#/components/schemas/Project"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/Project"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
-          $ref: "#/components/responses/InternalServerError"
-    delete:
-      tags:
-        - Projects
-      summary: Delete a project
-      operationId: deleteProject
-      security:
-        - cookieAuth: []
-      responses:
-        "200":
-          description: Project deleted.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/OkResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-  /projects/start:
+          $ref: "#/components/responses/ResourceError"
+  /projects/{id}/start:
+    parameters:
+      - $ref: "#/components/parameters/IdPathParam"
     post:
-      tags:
-        - Project Progress
-      summary: Start project progress
-      description: The current Deno route returns HTTP 200 with a JSON status field set to 201.
+      tags: [Project Progress]
+      summary: Start a project for the authenticated user
+      description: Takes the project ID from the path, not a body. Copies the project title and description; starts with zero progress and null completedItems and notes. Does not prevent starting the same project multiple times.
       operationId: startProject
       security:
         - cookieAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ProjectProgressInput"
       responses:
-        "200":
-          description: MongoDB insert result for the project progress document.
+        "201":
+          description: New project-progress ID.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ProjectProgressStartResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/CreatedResponse"
+              example:
+                id: "667000000000000000000000"
+                message: project started
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
-          $ref: "#/components/responses/InternalServerError"
-  /projects/progress:
+          $ref: "#/components/responses/ResourceError"
+  /projects/progresses:
     get:
-      tags:
-        - Project Progress
-      summary: List project progress documents
+      tags: [Project Progress]
+      summary: List the authenticated user's project progresses
+      description: Sorted by createdAt descending. Returns null when empty.
       operationId: listProjectProgresses
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Project progress list for the authenticated user.
+          description: Progress array, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - projectProgresses
-                properties:
-                  projectProgresses:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/ProjectProgress"
+                type: [array, "null"]
+                items:
+                  $ref: "#/components/schemas/ProjectProgress"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
-  /projects/progress/{id}:
+          $ref: "#/components/responses/ResourceError"
+  /projects/progresses/{id}:
     parameters:
       - $ref: "#/components/parameters/IdPathParam"
     get:
-      tags:
-        - Project Progress
-      summary: Get project progress with project
+      tags: [Project Progress]
+      summary: Get a progress document owned by the authenticated user
       operationId: getProjectProgress
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Project progress document populated with its project.
+          description: Progress document without a populated project or wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - projectProgress
-                properties:
-                  projectProgress:
-                    $ref: "#/components/schemas/ProjectProgressWithProject"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/ProjectProgress"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
     patch:
-      tags:
-        - Project Progress
-      summary: Update project progress
+      tags: [Project Progress]
+      summary: Update a progress document owned by the authenticated user
+      description: Omitted or null fields are unchanged. Supplied maps replace the entire field. Does not recalculate progress from completedItems; refreshes updatedAt.
       operationId: updateProjectProgress
       security:
         - cookieAuth: []
@@ -376,34 +310,25 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProjectProgressInput"
+              $ref: "#/components/schemas/ProjectProgressUpdate"
       responses:
         "200":
-          description: Updated project progress document.
+          description: Updated progress document, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - projectProgress
-                properties:
-                  projectProgress:
-                    $ref: "#/components/schemas/ProjectProgress"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/ProjectProgress"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
-          $ref: "#/components/responses/InternalServerError"
-  /projects/progress/{id}/completed-items:
+          $ref: "#/components/responses/ResourceError"
+  /projects/progresses/{id}/completed-items:
     parameters:
       - $ref: "#/components/parameters/IdPathParam"
     patch:
-      tags:
-        - Project Progress
-      summary: Merge completed item states
+      tags: [Project Progress]
+      summary: Merge completed item states for an owned progress document
+      description: Requires a non-null completedItems object. Merges its keys and recalculates the rounded progress percentage using project phase and capstone tasks. The current handler can panic if completedItems is omitted or null.
       operationId: updateCompletedItems
       security:
         - cookieAuth: []
@@ -412,91 +337,44 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CompletedItems"
+              $ref: "#/components/schemas/CompletedItemsUpdate"
       responses:
         "200":
-          description: Updated project progress document with recalculated progress.
+          description: Updated progress document, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - projectProgress
-                properties:
-                  projectProgress:
-                    $ref: "#/components/schemas/ProjectProgress"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/ProjectProgress"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /groups:
     get:
-      tags:
-        - Groups
-      summary: Get authenticated user's group
-      operationId: getGroup
+      tags: [Groups]
+      summary: List groups owned by the authenticated user
+      description: Sorted by createdAt descending. Returns null when empty.
+      operationId: listGroups
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Group found.
+          description: Group array, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - group
-                properties:
-                  group:
-                    $ref: "#/components/schemas/Group"
+                type: [array, "null"]
+                items:
+                  $ref: "#/components/schemas/Group"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
-          $ref: "#/components/responses/InternalServerError"
-    patch:
-      tags:
-        - Groups
-      summary: Update authenticated user's group
-      operationId: updateGroup
-      security:
-        - cookieAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/GroupUpdate"
-      responses:
-        "200":
-          description: Updated group.
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - group
-                properties:
-                  group:
-                    $ref: "#/components/schemas/Group"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /groups/create:
     post:
-      tags:
-        - Groups
-      summary: Create authenticated user's group
+      tags: [Groups]
+      summary: Create a group
+      description: Creates a group for the authenticated user. The service currently ignores supplied people, so a new group's people is null. Does not validate the name.
       operationId: createGroup
       security:
         - cookieAuth: []
@@ -508,29 +386,67 @@ paths:
               $ref: "#/components/schemas/GroupInput"
       responses:
         "201":
-          description: Created group.
+          description: New group ID.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - group
-                properties:
-                  group:
-                    $ref: "#/components/schemas/Group"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/CreatedResponse"
+              example:
+                id: "667000000000000000000000"
+                message: group created
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
+  /groups/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPathParam"
+    get:
+      tags: [Groups]
+      summary: Get a group owned by the authenticated user
+      operationId: getGroup
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Group, not a wrapper.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/ResourceError"
+    patch:
+      tags: [Groups]
+      summary: Update a group owned by the authenticated user
+      description: Empty or null names and empty or null people arrays are ignored. A nonempty people array replaces the field. Refreshes updatedAt.
+      operationId: updateGroup
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GroupUpdate"
+      responses:
+        "200":
+          description: Updated group, not a wrapper.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Group"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/ResourceError"
   /ai/chat:
     post:
-      tags:
-        - AI
+      tags: [AI]
       summary: Send a chat message
+      description: Does not validate that message is nonempty. The handler may append a second JSON value after an error because some error branches do not return.
       operationId: chat
       security:
         - cookieAuth: []
@@ -542,124 +458,88 @@ paths:
               $ref: "#/components/schemas/ChatInput"
       responses:
         "200":
-          description: AI-generated response text.
+          description: AI-generated response text in the message field.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - message
-                properties:
-                  message:
-                    type: string
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/MessageResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /ai/extract-text:
     post:
-      tags:
-        - AI
+      tags: [AI]
       summary: Extract visible text from an image
       operationId: extractText
       security:
         - cookieAuth: []
       requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              $ref: "#/components/schemas/ImageUpload"
+        $ref: "#/components/requestBodies/ImageUpload"
       responses:
-        "201":
-          description: Stored text extraction result.
+        "200":
+          description: Stored extraction document, not a result wrapper. Empty extractedText is omitted.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - result
-                properties:
-                  result:
-                    $ref: "#/components/schemas/AiTextExtraction"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/AiExtraction"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /ai/extract-receipt:
     post:
-      tags:
-        - AI
+      tags: [AI]
       summary: Extract receipt line items from an image
+      description: Returns extractedItems, not extractedObject. The service currently ignores the database insert error, so 201 does not guarantee persistence.
       operationId: extractReceipt
       security:
         - cookieAuth: []
       requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              $ref: "#/components/schemas/ImageUpload"
+        $ref: "#/components/requestBodies/ImageUpload"
       responses:
         "201":
-          description: Stored receipt extraction result.
+          description: Extraction document, not a result wrapper. Empty extractedItems is omitted.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - result
-                properties:
-                  result:
-                    $ref: "#/components/schemas/AiReceiptExtraction"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: "#/components/schemas/AiExtraction"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /ai/extractions:
     get:
-      tags:
-        - AI
-      summary: List latest extraction records
+      tags: [AI]
+      summary: List all extraction records for the authenticated user
+      description: Sorted by createdAt descending, without a limit or pagination. Returns null when empty.
       operationId: listExtractions
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Latest 20 extraction records for the authenticated user.
+          description: Extraction array, not a wrapper.
           content:
             application/json:
               schema:
-                type: object
-                required:
-                  - extractions
-                properties:
-                  extractions:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/AiExtraction"
+                type: [array, "null"]
+                items:
+                  $ref: "#/components/schemas/AiExtraction"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/InternalServerError"
+          $ref: "#/components/responses/ResourceError"
   /movies:
     get:
-      tags:
-        - Movies
+      tags: [Movies]
       summary: List the authenticated user's movies
-      description: Returns movies ordered by createdAt descending. Returns null when no movies exist.
+      description: Sorted by createdAt descending. Returns null when empty.
       operationId: listMovies
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Movie list, or null when empty.
+          description: Movie array.
           content:
             application/json:
               schema:
@@ -667,15 +547,14 @@ paths:
                 items:
                   $ref: "#/components/schemas/Movie"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoMovieError"
+          $ref: "#/components/responses/ResourceError"
   /movies/create:
     post:
-      tags:
-        - Movies
+      tags: [Movies]
       summary: Create a movie
-      description: The creator is the authenticated user. The current Go handler does not validate required fields or the rating range.
+      description: Generates the ID and timestamps for the authenticated creator. Does not validate required fields or rating ranges.
       operationId: createMovie
       security:
         - cookieAuth: []
@@ -687,21 +566,23 @@ paths:
               $ref: "#/components/schemas/MovieInput"
       responses:
         "201":
-          description: Movie created.
+          description: New movie ID.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MovieCreatedResponse"
+                $ref: "#/components/schemas/CreatedResponse"
+              example:
+                id: "667000000000000000000000"
+                message: movie created
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoMovieError"
-  /movies/create/bulk:
+          $ref: "#/components/responses/ResourceError"
+  /movies/bulk/create:
     post:
-      tags:
-        - Movies
+      tags: [Movies]
       summary: Create multiple movies
-      description: Creates movies for the authenticated user using an ordered bulk insert. Empty input and zero ratings are rejected before any writes. Inserts are not atomic; a database error may leave earlier movies saved. Do not blindly retry a failed request.
+      description: Ordered bulk insert for the authenticated creator. Empty arrays and zero or missing ratings return 500 before any writes. Database errors may leave earlier movies saved; do not blindly retry.
       operationId: bulkCreateMovies
       security:
         - cookieAuth: []
@@ -713,54 +594,47 @@ paths:
               type: array
               minItems: 1
               items:
-                $ref: "#/components/schemas/MovieInput"
+                $ref: "#/components/schemas/MovieBulkInput"
       responses:
         "201":
-          description: All movies created, with IDs in input order.
+          description: IDs in input order.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/BulkCreateMoviesResponse"
+                $ref: "#/components/schemas/BulkCreatedResponse"
+              example:
+                ids: ["667000000000000000000000"]
+                message: movies created
         "400":
-          description: Malformed JSON, a non-array or empty body, invalid field types or dates, or a zero or missing rating.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/GoMessageResponse"
+          $ref: "#/components/responses/BulkDecodeError"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          description: Bulk insert failed. Some movies may already have been saved.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/GoMessageResponse"
+          $ref: "#/components/responses/ResourceError"
   /movies/{id}:
     parameters:
       - $ref: "#/components/parameters/IdPathParam"
     get:
-      tags:
-        - Movies
+      tags: [Movies]
       summary: Get a movie owned by the authenticated user
       operationId: getMovie
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Movie found.
+          description: Movie document.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Movie"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoMovieError"
+          $ref: "#/components/responses/ResourceError"
     patch:
-      tags:
-        - Movies
+      tags: [Movies]
       summary: Update a movie owned by the authenticated user
-      description: Omitted fields are unchanged. Non-null metadata replaces the entire metadata object rather than merging its fields. Date cannot be updated. Send an empty notes string to clear notes. Every successful update refreshes updatedAt.
+      description: Omitted or null fields are unchanged. Metadata replaces the entire object. Zero ratings are ignored. Send empty notes to clear them. Date cannot be updated. Refreshes updatedAt.
       operationId: updateMovie
       security:
         - cookieAuth: []
@@ -778,20 +652,20 @@ paths:
               schema:
                 $ref: "#/components/schemas/Movie"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoMovieError"
+          $ref: "#/components/responses/ResourceError"
   /books:
     get:
       tags: [Books]
       summary: List the authenticated user's books
-      description: Returns books ordered by createdAt descending. Returns null when no books exist.
+      description: Sorted by createdAt descending. Returns null when empty.
       operationId: listBooks
       security:
         - cookieAuth: []
       responses:
         "200":
-          description: Book list, or null when empty.
+          description: Book array.
           content:
             application/json:
               schema:
@@ -799,14 +673,14 @@ paths:
                 items:
                   $ref: "#/components/schemas/Book"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoBookError"
+          $ref: "#/components/responses/ResourceError"
   /books/create:
     post:
       tags: [Books]
       summary: Create a book
-      description: The creator is the authenticated user. IDs and timestamps are server-generated; client id, createdAt, and updatedAt are ignored. Like movies, single creation does not validate required fields or the rating range.
+      description: Generates the ID and timestamps for the authenticated creator; ignores client id, createdAt, and updatedAt. Does not validate required fields or rating ranges.
       operationId: createBook
       security:
         - cookieAuth: []
@@ -818,20 +692,23 @@ paths:
               $ref: "#/components/schemas/BookInput"
       responses:
         "201":
-          description: Book created.
+          description: New book ID.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/BookCreatedResponse"
+                $ref: "#/components/schemas/CreatedResponse"
+              example:
+                id: "667000000000000000000000"
+                message: book created
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoBookError"
+          $ref: "#/components/responses/ResourceError"
   /books/bulk/create:
     post:
       tags: [Books]
       summary: Create multiple books
-      description: Creates books for the authenticated user using an ordered bulk insert. Empty input and zero ratings are rejected before any writes. Inserts are not atomic; a database error may leave earlier books saved. Do not blindly retry a failed request.
+      description: Ordered bulk insert for the authenticated creator. Empty arrays and zero or missing ratings return 500 before any writes. Database errors may leave earlier books saved; do not blindly retry.
       operationId: bulkCreateBooks
       security:
         - cookieAuth: []
@@ -843,28 +720,23 @@ paths:
               type: array
               minItems: 1
               items:
-                $ref: "#/components/schemas/BookInput"
+                $ref: "#/components/schemas/BookBulkInput"
       responses:
         "201":
-          description: All books created, with IDs in input order.
+          description: IDs in input order.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/BulkCreateBooksResponse"
+                $ref: "#/components/schemas/BulkCreatedResponse"
+              example:
+                ids: ["667000000000000000000000"]
+                message: books created
         "400":
-          description: Malformed JSON, a non-array or empty body, or invalid field types or dates.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/GoMessageResponse"
+          $ref: "#/components/responses/BulkDecodeError"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          description: Empty input, a zero or missing rating, or a database error. On database errors some books may already have been saved.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/GoMessageResponse"
+          $ref: "#/components/responses/ResourceError"
   /books/{id}:
     parameters:
       - $ref: "#/components/parameters/IdPathParam"
@@ -876,19 +748,19 @@ paths:
         - cookieAuth: []
       responses:
         "200":
-          description: Book found.
+          description: Book document.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Book"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoBookError"
+          $ref: "#/components/responses/ResourceError"
     patch:
       tags: [Books]
       summary: Update a book owned by the authenticated user
-      description: Omitted or null fields are unchanged. Non-null metadata replaces the entire metadata object. Zero ratings are ignored, like movies. Send an empty notes string to clear notes. Every successful update refreshes updatedAt.
+      description: Omitted or null fields are unchanged. Metadata replaces the entire object. Zero ratings are ignored. Send empty notes to clear them. Refreshes updatedAt.
       operationId: updateBook
       security:
         - cookieAuth: []
@@ -906,21 +778,26 @@ paths:
               schema:
                 $ref: "#/components/schemas/Book"
         "401":
-          $ref: "#/components/responses/GoUnauthorized"
+          $ref: "#/components/responses/Unauthorized"
         "500":
-          $ref: "#/components/responses/GoBookError"
+          $ref: "#/components/responses/ResourceError"
 components:
   securitySchemes:
     cookieAuth:
       type: apiKey
       in: cookie
       name: access_token
-      description: HTTP-only access token cookie.
+      description: HTTP-only JWT cookie, scoped to /; expires after 15 minutes.
     refreshCookie:
       type: apiKey
       in: cookie
       name: refresh_token
-      description: HTTP-only refresh token cookie scoped to /auth/refresh.
+      description: HTTP-only refresh token cookie, scoped to /auth; expires after 30 days.
+  headers:
+    AuthCookies:
+      description: Separate Set-Cookie headers for access_token (Path=/) and refresh_token (Path=/auth). Both HTTP-only. When issuing tokens, Secure and SameSite=None in prod, SameSite=Lax otherwise. Logout clears both cookies using the same paths and Max-Age=0.
+      schema:
+        type: string
   parameters:
     IdPathParam:
       name: id
@@ -928,152 +805,482 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/ObjectId"
+  requestBodies:
+    ImageUpload:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            $ref: "#/components/schemas/ImageUpload"
   responses:
     AuthSuccess:
-      description: Authenticated user; sets access_token and refresh_token cookies.
+      description: Auth cookies set or rotated.
       headers:
         Set-Cookie:
-          description: Includes access_token and refresh_token cookies.
+          $ref: "#/components/headers/AuthCookies"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SuccessResponse"
+    AuthBadRequest:
+      description: Malformed JSON or invalid field types. Body is invalid payload followed by a newline.
+      content:
+        text/plain:
           schema:
             type: string
+    AuthError:
+      description: Auth service, validation, credential, refresh-cookie, or database error. Returns a short plain-text message followed by a newline, not JSON.
       content:
-        application/json:
+        text/plain:
           schema:
-            $ref: "#/components/schemas/AuthResponse"
-    BadRequest:
-      description: Invalid request body, id, upload, or validation failure.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
+            type: string
     Unauthorized:
-      description: Missing, invalid, or expired authentication.
+      description: Missing, invalid, or expired access_token cookie, rejected by auth middleware.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ErrorResponse"
-    NotFound:
-      description: Route or resource not found.
+            $ref: "#/components/schemas/MessageResponse"
+    ResourceError:
+      description: Decoding, invalid ID, permission, missing resource, validation, database, or upstream error. Bulk writes may have partially succeeded. Some handlers have error fallthrough as described in the API overview.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ErrorResponse"
-    Conflict:
-      description: Duplicate or conflicting resource.
+            $ref: "#/components/schemas/MessageResponse"
+    BulkDecodeError:
+      description: Bulk request decoding failed (malformed JSON, a non-array or empty body, or invalid field types or dates). Empty arrays, null, and invalid ratings instead return 500.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/ErrorResponse"
-    InternalServerError:
-      description: Unexpected server error.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
-    GoUnauthorized:
-      description: Missing, invalid, or expired authentication in the Go implementation.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/GoMessageResponse"
-    GoMovieError:
-      description: The Go movie handlers currently return HTTP 500 for decoding errors, invalid IDs, missing movies, permission failures, and database errors.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/GoMessageResponse"
-    GoBookError:
-      description: Like the movie handlers, the Go book handlers return HTTP 500 for decoding errors (except bulk decoding), invalid IDs, missing books, permission failures, and database errors.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/GoMessageResponse"
+            $ref: "#/components/schemas/MessageResponse"
   schemas:
-    BookCreatedResponse:
+    ObjectId:
+      type: string
+      pattern: ^[0-9a-fA-F]{24}$
+      example: "667000000000000000000000"
+    IsoDateTime:
+      type: string
+      format: date-time
+      example: "2026-12-01T12:00:00.000Z"
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message: {type: string}
+      additionalProperties: false
+    CreatedResponse:
       type: object
       required: [id, message]
       properties:
-        id:
-          $ref: "#/components/schemas/ObjectId"
-        message:
-          type: string
-          const: book created
+        id: {$ref: "#/components/schemas/ObjectId"}
+        message: {type: string}
       additionalProperties: false
-    BulkCreateBooksResponse:
+    BulkCreatedResponse:
       type: object
       required: [ids, message]
       properties:
         ids:
           type: array
           minItems: 1
-          items:
-            $ref: "#/components/schemas/ObjectId"
-        message:
-          type: string
-          const: books created
+          items: {$ref: "#/components/schemas/ObjectId"}
+        message: {type: string}
       additionalProperties: false
+    SuccessResponse:
+      type: object
+      required: [success]
+      properties:
+        success: {type: boolean, const: true}
+      additionalProperties: false
+    RootStatus:
+      type: object
+      required: [name, status]
+      properties:
+        name: {type: string, const: BaseLayer}
+        status: {type: string, const: ok}
+      additionalProperties: false
+    HealthStatus:
+      type: object
+      required: [ok, timestamp]
+      properties:
+        ok: {type: boolean, const: true}
+        timestamp: {$ref: "#/components/schemas/IsoDateTime"}
+      additionalProperties: false
+    AuthCredentials:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          description: Must be nonempty after trimming whitespace; normalized to lowercase.
+        password:
+          type: string
+          format: password
+          description: Must contain at least 8 bytes. Validation failures currently return 500.
+      additionalProperties: true
+    AuthUser:
+      type: object
+      required: [id, username]
+      properties:
+        id: {$ref: "#/components/schemas/ObjectId"}
+        username: {type: string}
+      additionalProperties: false
+    CurriculumItem:
+      type: object
+      properties:
+        id: {type: string}
+        title: {type: string}
+        description: {type: string}
+      additionalProperties: true
+    ProjectLegend:
+      type: object
+      properties:
+        difficulty:
+          type: [object, "null"]
+          additionalProperties: {type: string}
+        type:
+          type: [object, "null"]
+          additionalProperties: {type: string}
+      additionalProperties: true
+    ProjectPhase:
+      type: object
+      properties:
+        id: {type: string}
+        title: {type: string}
+        type: {type: string}
+        difficulty: {type: integer}
+        summary: {type: string}
+        concepts:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/CurriculumItem"}
+        tools:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/CurriculumItem"}
+        practice:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/CurriculumItem"}
+        masteryChecks:
+          type: [array, "null"]
+          items: {type: string}
+        prerequisites:
+          type: [array, "null"]
+          items: {type: string}
+      additionalProperties: true
+    ProjectCapstone:
+      type: object
+      properties:
+        id: {type: string}
+        title: {type: string}
+        difficulty: {type: integer}
+        summary: {type: string}
+        build:
+          type: [array, "null"]
+          items: {type: string}
+        concepts:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/CurriculumItem"}
+        tools:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/CurriculumItem"}
+        prerequisites:
+          type: [array, "null"]
+          items: {type: string}
+      additionalProperties: true
+    ProjectInput:
+      type: object
+      properties:
+        id:
+          $ref: "#/components/schemas/ObjectId"
+          description: Decoded but ignored when creating a project.
+        title: {type: string}
+        description: {type: string}
+        legend: {$ref: "#/components/schemas/ProjectLegend"}
+        phases:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/ProjectPhase"}
+        capstones:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/ProjectCapstone"}
+        recommendedOrder:
+          type: [array, "null"]
+          items: {type: string}
+        masteryDefinitions:
+          type: [array, "null"]
+          items: {type: string}
+        createdAt:
+          $ref: "#/components/schemas/IsoDateTime"
+          description: Decoded but ignored when creating a project.
+        updatedAt:
+          $ref: "#/components/schemas/IsoDateTime"
+          description: Decoded but ignored when creating a project.
+      additionalProperties: true
+    ProjectUpdate:
+      type: object
+      properties:
+        title: {type: [string, "null"]}
+        description: {type: [string, "null"]}
+        legend:
+          anyOf:
+            - $ref: "#/components/schemas/ProjectLegend"
+            - type: "null"
+        phases:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/ProjectPhase"}
+        capstones:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/ProjectCapstone"}
+        recommendedOrder:
+          type: [array, "null"]
+          items: {type: string}
+        masteryDefinitions:
+          type: [array, "null"]
+          items: {type: string}
+      additionalProperties: true
+    Project:
+      allOf:
+        - $ref: "#/components/schemas/ProjectInput"
+        - type: object
+          required: [id, title, description, legend, phases, capstones, recommendedOrder, masteryDefinitions, createdAt, updatedAt]
+    CompletedItems:
+      type: [object, "null"]
+      additionalProperties: {type: boolean}
+      example: {concept-variables: true, tool-git: false}
+    CompletedItemsUpdate:
+      type: object
+      required: [completedItems]
+      properties:
+        completedItems:
+          type: object
+          additionalProperties: {type: boolean}
+      additionalProperties: true
+    ProgressNote:
+      type: object
+      properties:
+        text: {type: string}
+        timestamp: {$ref: "#/components/schemas/IsoDateTime"}
+      additionalProperties: true
+    ProgressLink:
+      type: object
+      properties:
+        text: {type: string}
+        url: {type: string}
+      additionalProperties: true
+    ProgressNoteEntry:
+      type: object
+      properties:
+        notes:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/ProgressNote"}
+        links:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/ProgressLink"}
+      additionalProperties: true
+    ProgressNotes:
+      type: [object, "null"]
+      additionalProperties: {$ref: "#/components/schemas/ProgressNoteEntry"}
+    ProjectProgressUpdate:
+      type: object
+      properties:
+        title: {type: [string, "null"]}
+        description: {type: [string, "null"]}
+        completedItems: {$ref: "#/components/schemas/CompletedItems"}
+        progress: {type: [integer, "null"]}
+        notes: {$ref: "#/components/schemas/ProgressNotes"}
+      additionalProperties: true
+    ProjectProgress:
+      type: object
+      required: [id, userId, projectId, title, description, completedItems, progress, notes, createdAt, updatedAt]
+      properties:
+        id: {$ref: "#/components/schemas/ObjectId"}
+        userId: {$ref: "#/components/schemas/ObjectId"}
+        projectId: {$ref: "#/components/schemas/ObjectId"}
+        title: {type: string}
+        description: {type: string}
+        completedItems: {$ref: "#/components/schemas/CompletedItems"}
+        progress: {type: integer}
+        notes: {$ref: "#/components/schemas/ProgressNotes"}
+        createdAt: {$ref: "#/components/schemas/IsoDateTime"}
+        updatedAt: {$ref: "#/components/schemas/IsoDateTime"}
+      additionalProperties: false
+    GroupInput:
+      type: object
+      properties:
+        name: {type: string}
+        people:
+          type: [array, "null"]
+          items: {type: string}
+          description: Accepted by the decoder but currently ignored by the create service.
+      additionalProperties: true
+    GroupUpdate:
+      type: object
+      properties:
+        name:
+          type: [string, "null"]
+          description: Empty or null values are ignored.
+        people:
+          type: [array, "null"]
+          items: {type: string}
+          description: Empty or null arrays are ignored; nonempty arrays replace people.
+      additionalProperties: true
+    Group:
+      type: object
+      required: [id, creatorId, name, people, createdAt, updatedAt]
+      properties:
+        id: {$ref: "#/components/schemas/ObjectId"}
+        creatorId: {$ref: "#/components/schemas/ObjectId"}
+        name: {type: string}
+        people:
+          type: [array, "null"]
+          items: {type: string}
+        createdAt: {$ref: "#/components/schemas/IsoDateTime"}
+        updatedAt: {$ref: "#/components/schemas/IsoDateTime"}
+      additionalProperties: false
+    ChatInput:
+      type: object
+      properties:
+        message: {type: string}
+      additionalProperties: true
+    ImageUpload:
+      type: object
+      required: [image]
+      properties:
+        image:
+          type: string
+          format: binary
+          description: Uploaded file. The Go handler does not enforce a MIME whitelist or a 10 MB size limit.
+      additionalProperties: true
+    ReceiptItem:
+      type: object
+      properties:
+        name: {type: string}
+        amount: {type: number, format: double}
+      additionalProperties: true
+    AiExtraction:
+      type: object
+      required: [id, userId, fileName, mimeType, createdAt]
+      properties:
+        id: {$ref: "#/components/schemas/ObjectId"}
+        userId: {$ref: "#/components/schemas/ObjectId"}
+        fileName: {type: string}
+        mimeType: {type: string}
+        extractedText:
+          type: string
+          description: Omitted when empty.
+        extractedItems:
+          type: array
+          items: {$ref: "#/components/schemas/ReceiptItem"}
+          description: Omitted when nil or empty.
+        createdAt: {$ref: "#/components/schemas/IsoDateTime"}
+      additionalProperties: false
+    MovieMetadata:
+      type: object
+      properties:
+        id: {type: integer}
+        overview: {type: string}
+        original_language: {type: string}
+        original_title: {type: string}
+        video: {type: boolean}
+        title: {type: string}
+        genre_ids:
+          type: [array, "null"]
+          items: {type: string}
+        poster_path:
+          type: [array, "null"]
+          items: {type: string}
+        backdrop_path:
+          type: [array, "null"]
+          items: {type: string}
+        release_date: {type: string}
+        vote_average: {type: number, format: double}
+        popularity: {type: number, format: double}
+        adult: {type: boolean}
+        vote_count: {type: integer}
+      additionalProperties: true
+    MovieInput:
+      type: object
+      properties:
+        date: {$ref: "#/components/schemas/IsoDateTime"}
+        metadata: {$ref: "#/components/schemas/MovieMetadata"}
+        rating:
+          type: integer
+          description: Single creation accepts zero; bulk creation rejects zero or missing ratings.
+          example: 8
+        notes:
+          type: string
+          example: "A thoughtful film.\nWould watch again."
+      additionalProperties: true
+    MovieBulkInput:
+      allOf:
+        - $ref: "#/components/schemas/MovieInput"
+        - type: object
+          required: [rating]
+          properties:
+            rating: {type: integer, not: {const: 0}}
+    MovieUpdate:
+      type: object
+      properties:
+        metadata:
+          anyOf:
+            - $ref: "#/components/schemas/MovieMetadata"
+            - type: "null"
+        rating:
+          type: [integer, "null"]
+          description: Omitted, null, or zero ratings are ignored.
+        notes:
+          type: [string, "null"]
+          description: Omit or send null to preserve notes. Send an empty string to clear notes.
+      additionalProperties: true
+    Movie:
+      allOf:
+        - $ref: "#/components/schemas/MovieInput"
+        - type: object
+          required: [id, creatorId, date, metadata, rating, notes, createdAt, updatedAt]
+          properties:
+            id: {$ref: "#/components/schemas/ObjectId"}
+            creatorId: {$ref: "#/components/schemas/ObjectId"}
+            createdAt: {$ref: "#/components/schemas/IsoDateTime"}
+            updatedAt: {$ref: "#/components/schemas/IsoDateTime"}
     BookISBN:
       type: object
       properties:
-        type:
-          type: string
-          example: ISBN_13
-        identifier:
-          type: string
-          example: "9780525559474"
+        type: {type: string, example: ISBN_13}
+        identifier: {type: string, example: "9780525559474"}
       additionalProperties: true
     BookMetadata:
       type: object
-      description: Metadata based on book.json. Omitted fields receive their Go zero values; omitted ISBN arrays are returned as null.
       properties:
-        id:
-          type: string
-          example: google-books-volume-id
-        type:
-          type: string
-          example: book
-        source:
-          type: string
-          example: google-books
-        title:
-          type: string
-          example: The Midnight Library
-        author:
-          type: string
-          example: Matt Haig
-        release_date:
-          type: string
-          example: "2020"
-        genre:
-          type: string
-          example: Fantasy
-        overview:
-          type: string
-        thumbnail:
-          type: string
+        id: {type: string, example: google-books-volume-id}
+        type: {type: string, example: book}
+        source: {type: string, example: google-books}
+        title: {type: string, example: The Midnight Library}
+        author: {type: string, example: Matt Haig}
+        release_date: {type: string, example: "2020"}
+        genre: {type: string, example: Fantasy}
+        overview: {type: string}
+        thumbnail: {type: string}
         isbn:
           type: [array, "null"]
-          items:
-            $ref: "#/components/schemas/BookISBN"
-        page_count:
-          type: integer
-          example: 304
+          items: {$ref: "#/components/schemas/BookISBN"}
+        page_count: {type: integer, example: 304}
       additionalProperties: true
     BookInput:
       type: object
       properties:
-        date:
-          $ref: "#/components/schemas/IsoDateTime"
-        metadata:
-          $ref: "#/components/schemas/BookMetadata"
+        date: {$ref: "#/components/schemas/IsoDateTime"}
+        metadata: {$ref: "#/components/schemas/BookMetadata"}
         rating:
           type: integer
-          description: Bulk creation rejects zero or missing ratings; single creation does not.
+          description: Single creation accepts zero; bulk creation rejects zero or missing ratings.
           example: 8
         notes:
           type: string
           example: "A thoughtful read.\nWould read again."
       additionalProperties: true
+    BookBulkInput:
+      allOf:
+        - $ref: "#/components/schemas/BookInput"
+        - type: object
+          required: [rating]
+          properties:
+            rating: {type: integer, not: {const: 0}}
     BookUpdate:
       type: object
       properties:
@@ -1082,7 +1289,6 @@ components:
             - $ref: "#/components/schemas/IsoDateTime"
             - type: "null"
         metadata:
-          description: An object replaces all metadata, including when empty.
           anyOf:
             - $ref: "#/components/schemas/BookMetadata"
             - type: "null"
@@ -1099,704 +1305,7 @@ components:
         - type: object
           required: [id, creatorId, date, metadata, rating, notes, createdAt, updatedAt]
           properties:
-            id:
-              $ref: "#/components/schemas/ObjectId"
-            creatorId:
-              $ref: "#/components/schemas/ObjectId"
-            createdAt:
-              $ref: "#/components/schemas/IsoDateTime"
-            updatedAt:
-              $ref: "#/components/schemas/IsoDateTime"
-    GoMessageResponse:
-      type: object
-      required:
-        - message
-      properties:
-        message:
-          type: string
-      additionalProperties: false
-    MovieCreatedResponse:
-      type: object
-      required:
-        - id
-        - message
-      properties:
-        id:
-          $ref: "#/components/schemas/ObjectId"
-        message:
-          type: string
-          const: movie created
-      additionalProperties: false
-    BulkCreateMoviesResponse:
-      type: object
-      required:
-        - ids
-        - message
-      properties:
-        ids:
-          type: array
-          minItems: 1
-          items:
-            $ref: "#/components/schemas/ObjectId"
-        message:
-          type: string
-          const: movies created
-      additionalProperties: false
-    MovieRating:
-      type: integer
-      not:
-        const: 0
-      description: Non-zero movie rating. Single-movie creation does not currently enforce this constraint; bulk creation rejects zero ratings.
-      example: 8
-    MovieMetadata:
-      type: object
-      description: Movie metadata using the current Go field types. Omitted fields receive their Go zero values; omitted slices are returned as null.
-      properties:
-        id:
-          type: integer
-        overview:
-          type: string
-        original_language:
-          type: string
-        original_title:
-          type: string
-        video:
-          type: boolean
-        title:
-          type: string
-        genre_ids:
-          type: [array, "null"]
-          items:
-            type: string
-        poster_path:
-          type: [array, "null"]
-          items:
-            type: string
-        backdrop_path:
-          type: [array, "null"]
-          items:
-            type: string
-        release_date:
-          type: string
-        vote_average:
-          type: number
-          format: double
-        popularity:
-          type: number
-          format: double
-        adult:
-          type: boolean
-        vote_count:
-          type: integer
-      additionalProperties: true
-    MovieInput:
-      type: object
-      required:
-        - date
-        - metadata
-        - rating
-      properties:
-        date:
-          $ref: "#/components/schemas/IsoDateTime"
-        metadata:
-          $ref: "#/components/schemas/MovieMetadata"
-        rating:
-          $ref: "#/components/schemas/MovieRating"
-        notes:
-          type: string
-          example: "A thoughtful film.\nWould watch again."
-      additionalProperties: true
-    MovieUpdate:
-      type: object
-      properties:
-        metadata:
-          description: Omit or send null to preserve existing metadata. An object replaces all metadata, including when empty.
-          anyOf:
-            - $ref: "#/components/schemas/MovieMetadata"
-            - type: "null"
-        rating:
-          $ref: "#/components/schemas/MovieRating"
-          description: Omit to preserve the current rating. The current Go implementation also ignores zero.
-        notes:
-          type: [string, "null"]
-          description: Omit or send null to preserve notes. Send an empty string to clear notes.
-      additionalProperties: true
-    Movie:
-      allOf:
-        - $ref: "#/components/schemas/MovieInput"
-        - type: object
-          required:
-            - id
-            - creatorId
-            - notes
-            - createdAt
-            - updatedAt
-          properties:
-            id:
-              $ref: "#/components/schemas/ObjectId"
-            creatorId:
-              $ref: "#/components/schemas/ObjectId"
-            createdAt:
-              $ref: "#/components/schemas/IsoDateTime"
-            updatedAt:
-              $ref: "#/components/schemas/IsoDateTime"
-    ObjectId:
-      type: string
-      pattern: ^[0-9a-fA-F]{24}$
-      example: "667000000000000000000000"
-    IsoDateTime:
-      type: string
-      format: date-time
-      example: "2026-06-22T12:00:00.000Z"
-    ErrorResponse:
-      type: object
-      required:
-        - error
-      properties:
-        error:
-          type: string
-      additionalProperties: false
-    OkResponse:
-      type: object
-      required:
-        - ok
-      properties:
-        ok:
-          type: boolean
-          const: true
-      additionalProperties: false
-    RootStatus:
-      type: object
-      required:
-        - name
-        - status
-      properties:
-        name:
-          type: string
-          const: BaseLayer
-        status:
-          type: string
-          const: ok
-      additionalProperties: false
-    HealthStatus:
-      type: object
-      required:
-        - ok
-        - timestamp
-      properties:
-        ok:
-          type: boolean
-          const: true
-        timestamp:
-          $ref: "#/components/schemas/IsoDateTime"
-      additionalProperties: false
-    AuthCredentials:
-      type: object
-      required:
-        - username
-        - password
-      properties:
-        username:
-          type: string
-          example: sophe
-        password:
-          type: string
-          minLength: 8
-          format: password
-          example: password123
-      additionalProperties: true
-    AuthUser:
-      type: object
-      required:
-        - id
-        - username
-      properties:
-        id:
-          $ref: "#/components/schemas/ObjectId"
-        username:
-          type: string
-      additionalProperties: false
-    TokenUser:
-      type: object
-      required:
-        - userId
-        - username
-      properties:
-        userId:
-          $ref: "#/components/schemas/ObjectId"
-        username:
-          type: string
-      additionalProperties: false
-    AuthResponse:
-      type: object
-      required:
-        - user
-      properties:
-        user:
-          $ref: "#/components/schemas/AuthUser"
-      additionalProperties: false
-    MeResponse:
-      type: object
-      required:
-        - user
-      properties:
-        user:
-          $ref: "#/components/schemas/TokenUser"
-      additionalProperties: false
-    InsertOneResult:
-      type: object
-      required:
-        - acknowledged
-        - insertedId
-      properties:
-        acknowledged:
-          type: boolean
-        insertedId:
-          $ref: "#/components/schemas/ObjectId"
-      additionalProperties: true
-    ProjectInsertResponse:
-      type: object
-      required:
-        - project
-      properties:
-        project:
-          $ref: "#/components/schemas/InsertOneResult"
-      additionalProperties: false
-    ProjectProgressStartResponse:
-      type: object
-      required:
-        - project
-        - status
-      properties:
-        project:
-          $ref: "#/components/schemas/InsertOneResult"
-        status:
-          type: integer
-          const: 201
-      additionalProperties: false
-    CurriculumItem:
-      type: object
-      required:
-        - id
-        - title
-        - description
-      properties:
-        id:
-          type: string
-        title:
-          type: string
-        description:
-          type: string
-      additionalProperties: false
-    ProjectLegend:
-      type: object
-      required:
-        - difficulty
-        - type
-      properties:
-        difficulty:
-          type: object
-          additionalProperties:
-            type: string
-          example:
-            "1": Beginner
-            "2": Intermediate
-            "3": Advanced
-        type:
-          type: object
-          additionalProperties:
-            type: string
-          example:
-            phase: Phase
-            capstone: Capstone
-      additionalProperties: false
-    ProjectPhase:
-      type: object
-      required:
-        - id
-        - title
-        - type
-        - difficulty
-        - summary
-        - concepts
-        - tools
-        - practice
-        - masteryChecks
-        - prerequisites
-      properties:
-        id:
-          type: string
-        title:
-          type: string
-        type:
-          type: string
-        difficulty:
-          type: number
-        summary:
-          type: string
-        concepts:
-          type: array
-          items:
-            $ref: "#/components/schemas/CurriculumItem"
-        tools:
-          type: array
-          items:
-            $ref: "#/components/schemas/CurriculumItem"
-        practice:
-          type: array
-          items:
-            $ref: "#/components/schemas/CurriculumItem"
-        masteryChecks:
-          type: array
-          items:
-            type: string
-        prerequisites:
-          type: array
-          items:
-            type: string
-      additionalProperties: false
-    ProjectCapstone:
-      type: object
-      required:
-        - id
-        - title
-        - difficulty
-        - summary
-        - build
-        - concepts
-        - tools
-        - prerequisites
-      properties:
-        id:
-          type: string
-        title:
-          type: string
-        difficulty:
-          type: number
-        summary:
-          type: string
-        build:
-          type: array
-          items:
-            type: string
-        concepts:
-          type: array
-          items:
-            $ref: "#/components/schemas/CurriculumItem"
-        tools:
-          type: array
-          items:
-            $ref: "#/components/schemas/CurriculumItem"
-        prerequisites:
-          type: array
-          items:
-            type: string
-      additionalProperties: false
-    ProjectInput:
-      type: object
-      required:
-        - title
-        - description
-        - legend
-        - phases
-        - capstones
-        - recommendedOrder
-        - masteryDefinitions
-      properties:
-        title:
-          type: string
-          minLength: 1
-        description:
-          type: string
-        legend:
-          $ref: "#/components/schemas/ProjectLegend"
-        phases:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProjectPhase"
-        capstones:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProjectCapstone"
-        recommendedOrder:
-          type: array
-          items:
-            type: string
-        masteryDefinitions:
-          type: array
-          items:
-            type: string
-      additionalProperties: true
-    ProjectUpdate:
-      type: object
-      properties:
-        title:
-          type: string
-          minLength: 1
-        description:
-          type: string
-        legend:
-          $ref: "#/components/schemas/ProjectLegend"
-        phases:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProjectPhase"
-        capstones:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProjectCapstone"
-        recommendedOrder:
-          type: array
-          items:
-            type: string
-        masteryDefinitions:
-          type: array
-          items:
-            type: string
-      additionalProperties: true
-    Project:
-      allOf:
-        - $ref: "#/components/schemas/ProjectInput"
-        - type: object
-          required:
-            - _id
-            - createdAt
-            - updatedAt
-          properties:
-            _id:
-              $ref: "#/components/schemas/ObjectId"
-            createdAt:
-              $ref: "#/components/schemas/IsoDateTime"
-            updatedAt:
-              $ref: "#/components/schemas/IsoDateTime"
-    CompletedItems:
-      type: object
-      additionalProperties:
-        type: boolean
-      example:
-        concept-variables: true
-        tool-git: false
-    ProgressNote:
-      type: object
-      required:
-        - text
-        - timestamp
-      properties:
-        text:
-          type: string
-        timestamp:
-          $ref: "#/components/schemas/IsoDateTime"
-      additionalProperties: false
-    ProgressLink:
-      type: object
-      required:
-        - text
-        - url
-      properties:
-        text:
-          type: string
-        url:
-          type: string
-          format: uri
-      additionalProperties: false
-    ProgressNoteEntry:
-      type: object
-      required:
-        - notes
-        - links
-      properties:
-        notes:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProgressNote"
-        links:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProgressLink"
-      additionalProperties: false
-    ProgressNotes:
-      type: object
-      additionalProperties:
-        $ref: "#/components/schemas/ProgressNoteEntry"
-    ProjectProgressInput:
-      type: object
-      required:
-        - projectId
-      properties:
-        projectId:
-          $ref: "#/components/schemas/ObjectId"
-        title:
-          type: string
-        description:
-          type: string
-        completedItems:
-          $ref: "#/components/schemas/CompletedItems"
-        progress:
-          type: number
-        notes:
-          $ref: "#/components/schemas/ProgressNotes"
-      additionalProperties: true
-    ProjectProgress:
-      type: object
-      required:
-        - _id
-        - userId
-        - projectId
-        - title
-        - description
-        - completedItems
-        - progress
-        - notes
-        - createdAt
-        - updatedAt
-      properties:
-        _id:
-          $ref: "#/components/schemas/ObjectId"
-        userId:
-          $ref: "#/components/schemas/ObjectId"
-        projectId:
-          $ref: "#/components/schemas/ObjectId"
-        title:
-          type: string
-        description:
-          type: string
-        completedItems:
-          $ref: "#/components/schemas/CompletedItems"
-        progress:
-          type: number
-        notes:
-          $ref: "#/components/schemas/ProgressNotes"
-        createdAt:
-          $ref: "#/components/schemas/IsoDateTime"
-        updatedAt:
-          $ref: "#/components/schemas/IsoDateTime"
-      additionalProperties: true
-    ProjectProgressWithProject:
-      allOf:
-        - $ref: "#/components/schemas/ProjectProgress"
-        - type: object
-          required:
-            - project
-          properties:
-            project:
-              $ref: "#/components/schemas/Project"
-    GroupInput:
-      type: object
-      required:
-        - name
-        - people
-      properties:
-        name:
-          type: string
-          minLength: 1
-        people:
-          type: array
-          items:
-            type: string
-      additionalProperties: true
-    GroupUpdate:
-      type: object
-      properties:
-        name:
-          type: string
-          minLength: 1
-        people:
-          type: array
-          items:
-            type: string
-      additionalProperties: true
-    Group:
-      allOf:
-        - $ref: "#/components/schemas/GroupInput"
-        - type: object
-          required:
-            - _id
-            - creatorId
-            - createdAt
-            - updatedAt
-          properties:
-            _id:
-              $ref: "#/components/schemas/ObjectId"
-            creatorId:
-              $ref: "#/components/schemas/ObjectId"
-            createdAt:
-              $ref: "#/components/schemas/IsoDateTime"
-            updatedAt:
-              $ref: "#/components/schemas/IsoDateTime"
-    ChatInput:
-      type: object
-      required:
-        - message
-      properties:
-        message:
-          type: string
-          minLength: 1
-      additionalProperties: true
-    ImageUpload:
-      type: object
-      required:
-        - image
-      properties:
-        image:
-          type: string
-          format: binary
-          description: PNG, JPEG, or WebP image under 10 MB.
-      additionalProperties: true
-    ReceiptItem:
-      type: object
-      required:
-        - name
-        - amount
-      properties:
-        name:
-          type: string
-        amount:
-          type: number
-      additionalProperties: false
-    AiExtractionBase:
-      type: object
-      required:
-        - _id
-        - userId
-        - mimeType
-        - createdAt
-      properties:
-        _id:
-          $ref: "#/components/schemas/ObjectId"
-        userId:
-          $ref: "#/components/schemas/ObjectId"
-        fileName:
-          type: string
-        mimeType:
-          type: string
-          enum:
-            - image/png
-            - image/jpeg
-            - image/webp
-        createdAt:
-          $ref: "#/components/schemas/IsoDateTime"
-      additionalProperties: true
-    AiTextExtraction:
-      allOf:
-        - $ref: "#/components/schemas/AiExtractionBase"
-        - type: object
-          required:
-            - extractedText
-          properties:
-            extractedText:
-              type: string
-    AiReceiptExtraction:
-      allOf:
-        - $ref: "#/components/schemas/AiExtractionBase"
-        - type: object
-          required:
-            - extractedObject
-          properties:
-            extractedObject:
-              type: array
-              items:
-                $ref: "#/components/schemas/ReceiptItem"
-    AiExtraction:
-      oneOf:
-        - $ref: "#/components/schemas/AiTextExtraction"
-        - $ref: "#/components/schemas/AiReceiptExtraction"
+            id: {$ref: "#/components/schemas/ObjectId"}
+            creatorId: {$ref: "#/components/schemas/ObjectId"}
+            createdAt: {$ref: "#/components/schemas/IsoDateTime"}
+            updatedAt: {$ref: "#/components/schemas/IsoDateTime"}
