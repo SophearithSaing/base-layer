@@ -4,6 +4,7 @@ import (
 	"baselayer/internal/ai"
 	"baselayer/internal/api"
 	"baselayer/internal/auth"
+	"baselayer/internal/book"
 	"baselayer/internal/config"
 	"baselayer/internal/db"
 	"baselayer/internal/group"
@@ -107,6 +108,11 @@ func run() error {
 	movieService := movie.NewService(movieRepo)
 	movieHandler := movie.NewHandler(movieService)
 
+	// Book
+	bookRepo := book.NewRepository(mongo.DB)
+	bookService := book.NewService(bookRepo)
+	bookHandler := book.NewHandler(bookService)
+
 	mux := http.NewServeMux()
 	server := &http.Server{
 		Addr:         ":" + port,
@@ -121,6 +127,7 @@ func run() error {
 	group.RegisterRoutes(mux, groupHandler, authMiddleware)
 	ai.RegisterRoutes(mux, aiHandler, authMiddleware)
 	movie.RegisterRoutes(mux, movieHandler, authMiddleware)
+	book.RegisterRoutes(mux, bookHandler, authMiddleware)
 
 	serverErr := make(chan error, 1)
 
