@@ -3,7 +3,7 @@
   "info": {
     "title": "BaseLayer API",
     "version": "0.1.0",
-    "description": "OpenAPI definition for the Deno HTTP API, with Go-only movie endpoints noted separately."
+    "description": "OpenAPI definition for the Deno HTTP API, with Go-only movie and book endpoints noted separately."
   },
   "servers": [
     {
@@ -21,6 +21,10 @@
     {
       "name": "Movies",
       "description": "Movie endpoints available in the Go implementation only."
+    },
+    {
+      "name": "Books",
+      "description": "Book endpoints available in the Go implementation only."
     }
   ],
   "paths": {
@@ -827,7 +831,7 @@
       "patch": {
         "tags": ["Movies"],
         "summary": "Update a movie owned by the authenticated user",
-        "description": "Omitted fields are unchanged. Non-null metadata replaces the entire metadata object rather than merging its fields. Date cannot be updated. Every successful update refreshes updatedAt.",
+        "description": "Omitted fields are unchanged. Non-null metadata replaces the entire metadata object rather than merging its fields. Date cannot be updated. Send an empty notes string to clear notes. Every successful update refreshes updatedAt.",
         "operationId": "updateMovie",
         "security": [{ "cookieAuth": [] }],
         "requestBody": {
@@ -849,6 +853,155 @@
           },
           "401": { "$ref": "#/components/responses/GoUnauthorized" },
           "500": { "$ref": "#/components/responses/GoMovieError" }
+        }
+      }
+    },
+    "/books": {
+      "get": {
+        "tags": ["Books"],
+        "summary": "List the authenticated user's books",
+        "description": "Returns books ordered by createdAt descending. Returns null when no books exist.",
+        "operationId": "listBooks",
+        "security": [{ "cookieAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Book list, or null when empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": ["array", "null"],
+                  "items": { "$ref": "#/components/schemas/Book" }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/GoUnauthorized" },
+          "500": { "$ref": "#/components/responses/GoBookError" }
+        }
+      }
+    },
+    "/books/create": {
+      "post": {
+        "tags": ["Books"],
+        "summary": "Create a book",
+        "description": "The creator is the authenticated user. IDs and timestamps are server-generated; client id, createdAt, and updatedAt are ignored. Like movies, single creation does not validate required fields or the rating range.",
+        "operationId": "createBook",
+        "security": [{ "cookieAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BookInput" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Book created.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BookCreatedResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/GoUnauthorized" },
+          "500": { "$ref": "#/components/responses/GoBookError" }
+        }
+      }
+    },
+    "/books/bulk/create": {
+      "post": {
+        "tags": ["Books"],
+        "summary": "Create multiple books",
+        "description": "Creates books for the authenticated user using an ordered bulk insert. Empty input and zero ratings are rejected before any writes. Inserts are not atomic; a database error may leave earlier books saved. Do not blindly retry a failed request.",
+        "operationId": "bulkCreateBooks",
+        "security": [{ "cookieAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "$ref": "#/components/schemas/BookInput" }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "All books created, with IDs in input order.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BulkCreateBooksResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON, a non-array or empty body, or invalid field types or dates.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GoMessageResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/GoUnauthorized" },
+          "500": {
+            "description": "Empty input, a zero or missing rating, or a database error. On database errors some books may already have been saved.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GoMessageResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/books/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/IdPathParam" }],
+      "get": {
+        "tags": ["Books"],
+        "summary": "Get a book owned by the authenticated user",
+        "operationId": "getBook",
+        "security": [{ "cookieAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Book found.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Book" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/GoUnauthorized" },
+          "500": { "$ref": "#/components/responses/GoBookError" }
+        }
+      },
+      "patch": {
+        "tags": ["Books"],
+        "summary": "Update a book owned by the authenticated user",
+        "description": "Omitted or null fields are unchanged. Non-null metadata replaces the entire metadata object. Zero ratings are ignored, like movies. Send an empty notes string to clear notes. Every successful update refreshes updatedAt.",
+        "operationId": "updateBook",
+        "security": [{ "cookieAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BookUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated book.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Book" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/GoUnauthorized" },
+          "500": { "$ref": "#/components/responses/GoBookError" }
         }
       }
     }
@@ -939,6 +1092,14 @@
           }
         }
       },
+      "GoBookError": {
+        "description": "Like the movie handlers, the Go book handlers return HTTP 500 for decoding errors (except bulk decoding), invalid IDs, missing books, permission failures, and database errors.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/GoMessageResponse" }
+          }
+        }
+      },
       "InternalServerError": {
         "description": "Unexpected server error.",
         "content": {
@@ -949,6 +1110,116 @@
       }
     },
     "schemas": {
+      "BookCreatedResponse": {
+        "type": "object",
+        "required": ["id", "message"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/ObjectId" },
+          "message": { "type": "string", "const": "book created" }
+        },
+        "additionalProperties": false
+      },
+      "BulkCreateBooksResponse": {
+        "type": "object",
+        "required": ["ids", "message"],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/components/schemas/ObjectId" }
+          },
+          "message": { "type": "string", "const": "books created" }
+        },
+        "additionalProperties": false
+      },
+      "BookISBN": {
+        "type": "object",
+        "properties": {
+          "type": { "type": "string", "example": "ISBN_13" },
+          "identifier": { "type": "string", "example": "9780525559474" }
+        },
+        "additionalProperties": true
+      },
+      "BookMetadata": {
+        "type": "object",
+        "description": "Metadata based on book.json. Omitted fields receive their Go zero values; omitted ISBN arrays are returned as null.",
+        "properties": {
+          "id": { "type": "string", "example": "google-books-volume-id" },
+          "type": { "type": "string", "example": "book" },
+          "source": { "type": "string", "example": "google-books" },
+          "title": { "type": "string", "example": "The Midnight Library" },
+          "author": { "type": "string", "example": "Matt Haig" },
+          "release_date": { "type": "string", "example": "2020" },
+          "genre": { "type": "string", "example": "Fantasy" },
+          "overview": { "type": "string" },
+          "thumbnail": { "type": "string" },
+          "isbn": {
+            "type": ["array", "null"],
+            "items": { "$ref": "#/components/schemas/BookISBN" }
+          },
+          "page_count": { "type": "integer", "example": 304 }
+        },
+        "additionalProperties": true
+      },
+      "BookInput": {
+        "type": "object",
+        "properties": {
+          "date": { "$ref": "#/components/schemas/IsoDateTime" },
+          "metadata": { "$ref": "#/components/schemas/BookMetadata" },
+          "rating": {
+            "type": "integer",
+            "description": "Bulk creation rejects zero or missing ratings; single creation does not.",
+            "example": 8
+          },
+          "notes": {
+            "type": "string",
+            "example": "A thoughtful read.\nWould read again."
+          }
+        },
+        "additionalProperties": true
+      },
+      "BookUpdate": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          },
+          "metadata": {
+            "description": "An object replaces all metadata, including when empty.",
+            "anyOf": [
+              { "$ref": "#/components/schemas/BookMetadata" },
+              { "type": "null" }
+            ]
+          },
+          "rating": {
+            "type": ["integer", "null"],
+            "description": "Omitted, null, or zero ratings are ignored."
+          },
+          "notes": {
+            "type": ["string", "null"],
+            "description": "Omit or send null to preserve notes. Send an empty string to clear notes."
+          }
+        },
+        "additionalProperties": true
+      },
+      "Book": {
+        "allOf": [
+          { "$ref": "#/components/schemas/BookInput" },
+          {
+            "type": "object",
+            "required": ["id", "creatorId", "date", "metadata", "rating", "notes", "createdAt", "updatedAt"],
+            "properties": {
+              "id": { "$ref": "#/components/schemas/ObjectId" },
+              "creatorId": { "$ref": "#/components/schemas/ObjectId" },
+              "createdAt": { "$ref": "#/components/schemas/IsoDateTime" },
+              "updatedAt": { "$ref": "#/components/schemas/IsoDateTime" }
+            }
+          }
+        ]
+      },
       "GoMessageResponse": {
         "type": "object",
         "required": ["message"],
@@ -1019,7 +1290,11 @@
         "properties": {
           "date": { "$ref": "#/components/schemas/IsoDateTime" },
           "metadata": { "$ref": "#/components/schemas/MovieMetadata" },
-          "rating": { "$ref": "#/components/schemas/MovieRating" }
+          "rating": { "$ref": "#/components/schemas/MovieRating" },
+          "notes": {
+            "type": "string",
+            "example": "A thoughtful film.\nWould watch again."
+          }
         },
         "additionalProperties": true
       },
@@ -1036,6 +1311,10 @@
           "rating": {
             "$ref": "#/components/schemas/MovieRating",
             "description": "Omit to preserve the current rating. The current Go implementation also ignores zero."
+          },
+          "notes": {
+            "type": ["string", "null"],
+            "description": "Omit or send null to preserve notes. Send an empty string to clear notes."
           }
         },
         "additionalProperties": true
@@ -1045,7 +1324,7 @@
           { "$ref": "#/components/schemas/MovieInput" },
           {
             "type": "object",
-            "required": ["id", "creatorId", "createdAt", "updatedAt"],
+            "required": ["id", "creatorId", "notes", "createdAt", "updatedAt"],
             "properties": {
               "id": { "$ref": "#/components/schemas/ObjectId" },
               "creatorId": { "$ref": "#/components/schemas/ObjectId" },

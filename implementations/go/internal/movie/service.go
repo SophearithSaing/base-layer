@@ -37,6 +37,7 @@ func (s *service) createMovie(ctx context.Context, payload createMoviePayload) (
 		Date:      payload.Date,
 		Metadata:  payload.Metadata,
 		Rating:    payload.Rating,
+		Notes:     payload.Notes,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -73,6 +74,7 @@ func (s *service) bulkCreateMovies(ctx context.Context, payloads []createMoviePa
 			Date:      payload.Date,
 			Metadata:  payload.Metadata,
 			Rating:    payload.Rating,
+			Notes:     payload.Notes,
 			CreatedAt: now,
 			UpdatedAt: now,
 		}

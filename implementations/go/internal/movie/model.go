@@ -12,6 +12,7 @@ type movie struct {
 	Date      time.Time     `bson:"date" json:"date"`
 	Metadata  metadata      `bson:"metadata" json:"metadata"`
 	Rating    int           `bson:"rating" json:"rating"`
+	Notes     string        `bson:"notes" json:"notes"`
 	CreatedAt time.Time     `bson:"createdAt" json:"createdAt"`
 	UpdatedAt time.Time     `bson:"updatedAt" json:"updatedAt"`
 }
@@ -37,6 +38,7 @@ type createMoviePayload struct {
 	Date     time.Time `bson:"date" json:"date"`
 	Metadata metadata  `bson:"metadata" json:"metadata"`
 	Rating   int       `bson:"rating" json:"rating"`
+	Notes    string    `bson:"notes" json:"notes"`
 }
 
 type updatePayload[T any] struct {
@@ -47,4 +49,5 @@ type updatePayload[T any] struct {
 type updateMoviePayload struct {
 	Metadata *metadata `bson:"metadata,omitempty" json:"metadata,omitempty"`
 	Rating   int       `bson:"rating,omitempty" json:"rating,omitempty"`
+	Notes    *string   `bson:"notes,omitempty" json:"notes,omitempty"`
 }
